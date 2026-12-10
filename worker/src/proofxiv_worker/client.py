@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from .config import Config
+
+RETRIES = 4  # attempts for a request that fails at the connection stage
 
 
 class ApiError(RuntimeError):
@@ -40,7 +43,7 @@ class Client:
         self.close()
 
     def request(self, method: str, path: str, **kw: Any) -> Any:
-        resp = self.http.request(method, path, **kw)
+        resp = self._send(method, path, **kw)
         if resp.status_code == 204:
             return None
         try:
@@ -50,6 +53,19 @@ class Client:
         if resp.status_code >= 400:
             raise ApiError(resp.status_code, payload)
         return payload
+
+    def _send(self, method: str, path: str, **kw: Any) -> httpx.Response:
+        """Retry when the connection could not be made (the request never reached the server), and
+        on a read timeout only for GET: a POST that timed out may already have been applied."""
+        retry_on = httpx.TransportError if method == "GET" else (httpx.ConnectError, httpx.ConnectTimeout)
+        for attempt in range(RETRIES):
+            try:
+                return self.http.request(method, path, **kw)
+            except retry_on:
+                if attempt == RETRIES - 1:
+                    raise
+                time.sleep(5 * (attempt + 1))
+        raise AssertionError("unreachable")
 
     def get(self, path: str, **kw: Any) -> Any:
         return self.request("GET", path, **kw)
