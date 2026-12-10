@@ -71,6 +71,10 @@ class ConfirmDecision(BaseModel):
         default=False,
         description="problems only: every best-known value in the proposal was checked against its source",
     )
+    disproof: bool | None = Field(
+        default=None,
+        description="solved events only: the source proves the negation of the problem's statement (the answer is no)",
+    )
 
 
 class TrustedResult(BaseModel):

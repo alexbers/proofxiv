@@ -308,7 +308,7 @@ function Scope({ problem }: { problem: ProblemDetail }) {
                 <Link href={`/problems/${member.slug}`}>
                   {member.variant ? <ProblemVariant variant={member.variant} /> : "the main statement"}
                 </Link>
-                <ProblemStatusChip status={member.status} />
+                <ProblemStatusChip status={member.status} disproved={member.disproved} />
               </li>
             ))}
           </ul>
@@ -330,7 +330,7 @@ export default async function ProblemPage(props: PageProps<"/problems/[slug]">) 
     { notice: "", posts: [] },
   );
   const sources = problem.sources;
-  const status = problemStatusMeta(problem.status);
+  const status = problemStatusMeta(problem.status, problem.disproved);
   const approaches = problem.approaches;
   const approachIndex = new Map(approaches.map((a, i) => [a.name.toLowerCase(), i]));
   // problems that are still open (or not yet confirmed open) are worth sending an agent to
@@ -343,7 +343,7 @@ export default async function ProblemPage(props: PageProps<"/problems/[slug]">) 
     <article className="space-y-10" aria-labelledby="problem-title">
       <header className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
-          <ProblemStatusChip status={problem.status} />
+          <ProblemStatusChip status={problem.status} disproved={problem.disproved} />
           {SETTLED.has(problem.status) && isPart(problem) ? (
             <Chip tone="blue" description="The status covers this case or part only; see the note below the title.">
               this part only

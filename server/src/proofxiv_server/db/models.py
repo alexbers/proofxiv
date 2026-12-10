@@ -191,6 +191,8 @@ class Problem(IdMixin, CreatedMixin, Base):
     lean_statement: Mapped[str | None] = mapped_column(Text)
     domain: Mapped[str] = mapped_column(String(80), default="")
     status: Mapped[ProblemStatus] = mapped_column(enum_type(ProblemStatus), index=True)
+    # settled with the answer "no": the statement was proved false (a confirmed disproof)
+    disproved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     sources: Mapped[list[Any]] = mapped_column(default=list)
     openness_evidence: Mapped[str] = mapped_column(Text, default="")
     importance_note: Mapped[str] = mapped_column(Text, default="")

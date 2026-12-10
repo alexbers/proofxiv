@@ -38,6 +38,7 @@ def problem_summary(p: Problem, possibly_settled: bool = False) -> ProblemSummar
         variant=p.variant,
         domain=p.domain,
         status=p.status.value,
+        disproved=p.disproved,
         importance=p.importance,
         created_at=p.created_at.isoformat(),
         possibly_settled=possibly_settled,

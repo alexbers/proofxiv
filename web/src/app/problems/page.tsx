@@ -83,7 +83,7 @@ export default async function ProblemsPage(props: PageProps<"/problems">) {
                   </Chip>
                 ) : null}
                 {problem.possibly_settled ? <PossiblySettledChip /> : null}
-                <ProblemStatusChip status={problem.status} />
+                <ProblemStatusChip status={problem.status} disproved={problem.disproved} />
               </div>
             </li>
           ))}

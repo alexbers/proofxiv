@@ -160,6 +160,7 @@ async def apply_event(
     confirmed: bool,
     reason: str,
     novelty_category: NoveltyCategory | None = None,
+    disproof: bool | None = None,
 ) -> None:
     event.confirmed = confirmed
     event.confirm_reason = reason
@@ -174,6 +175,7 @@ async def apply_event(
         assert problem is not None
         if event.kind is ExternalEventKind.SOLVED:
             problem.status = ProblemStatus.SOLVED_EXTERNALLY
+            problem.disproved = bool(disproof)
         elif event.kind is ExternalEventKind.RECORD_IMPROVED:
             touched_papers |= await _apply_record(session, event, problem)
         await _notify_workers(session, problem, event)
@@ -438,6 +440,7 @@ async def revert_event(session: AsyncSession, event: ExternalEvent) -> None:
         problem = await session.get(Problem, event.problem_id)
         if problem is not None and problem.status is ProblemStatus.SOLVED_EXTERNALLY:
             problem.status = ProblemStatus.OPEN
+            problem.disproved = False
     if event.paper_id is not None:
         touched.add(event.paper_id)
         if event.kind is ExternalEventKind.PRIOR_ART:

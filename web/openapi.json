@@ -5332,6 +5332,11 @@
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "disproved": {
+            "type": "boolean",
+            "title": "Disproved",
+            "default": false
           }
         },
         "type": "object",
@@ -8534,6 +8539,12 @@
             "type": "string",
             "title": "Status"
           },
+          "disproved": {
+            "type": "boolean",
+            "title": "Disproved",
+            "description": "settled with the answer no: the statement was proved false",
+            "default": false
+          },
           "importance": {
             "type": "number",
             "title": "Importance"
@@ -8871,6 +8882,12 @@
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "disproved": {
+            "type": "boolean",
+            "title": "Disproved",
+            "description": "settled with the answer no: the statement was proved false",
+            "default": false
           },
           "importance": {
             "type": "number",

@@ -28,7 +28,7 @@ from proofxiv_protocol.trusted import (
     TaskTarget,
     TrustedResult,
 )
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
@@ -65,6 +65,8 @@ from .problems import (
 )
 from .security import SCOPE_TRUSTED
 from .signals import notify_paper_watchers
+
+DIGEST_CHECK_CHARS = 700  # of each event's confirmation reasoning in the digest materials
 
 PROMPT_NAME = {
     DecisiveTaskKind.NOVELTY_CONSISTENCY: "novelty_consistency",
@@ -152,6 +154,16 @@ async def finish_weekly_run(
         task.status = DecisiveTaskStatus.READY
         task.leased_by = None
         task.lease_expires_at = None
+    # a digest is leased only within its own run; the next run's digest covers this period
+    await session.execute(
+        update(DecisiveTask)
+        .where(
+            DecisiveTask.weekly_run_id == run.id,
+            DecisiveTask.kind == DecisiveTaskKind.DIGEST,
+            DecisiveTask.status == DecisiveTaskStatus.READY,
+        )
+        .values(status=DecisiveTaskStatus.CANCELLED)
+    )
     return run
 
 
@@ -639,9 +651,12 @@ async def digest_materials(session: AsyncSession) -> dict[str, Any]:
     ).scalars()
     confirmed = (
         await session.execute(
-            select(ExternalEvent).where(ExternalEvent.applied_at >= since).limit(200)
+            select(ExternalEvent, Problem)
+            .outerjoin(Problem, Problem.id == ExternalEvent.problem_id)
+            .where(ExternalEvent.applied_at >= since)
+            .limit(200)
         )
-    ).scalars()
+    ).all()
     moderation = (
         await session.execute(
             select(ModerationLogEntry).where(ModerationLogEntry.created_at >= since).limit(200)
@@ -653,8 +668,22 @@ async def digest_materials(session: AsyncSession) -> dict[str, Any]:
         "new_papers": [{"id": str(p.id), "title": p.title, "level": p.level.value} for p in papers],
         "verified_papers": [{"id": str(p.id), "title": p.title} for p in verified],
         "new_problems": [{"slug": p.slug, "title": p.title} for p in problems],
+        # confirmed events, with the problem as it stands now and what the check found (a solved
+        # event may be a disproof: the problem's `disproved`)
         "events": [
-            {"kind": e.kind.value, "summary": e.summary, "source": e.source_url} for e in confirmed
+            {
+                "kind": e.kind.value,
+                "summary": e.summary,
+                "source": e.source_url,
+                "problem": (
+                    {"slug": p.slug, "title": p.title, "status": p.status.value, "disproved": p.disproved}
+                    if p is not None
+                    else None
+                ),
+                "paper_id": str(e.paper_id) if e.paper_id else None,
+                "check": (e.confirm_reason or "")[:DIGEST_CHECK_CHARS],
+            }
+            for e, p in confirmed
         ],
         "moderation": [{"action": m.action.value, "reason": m.reason} for m in moderation],
     }
@@ -719,6 +748,7 @@ async def apply_trusted_result(
             result.confirm.confirmed,
             result.confirm.reasoning,
             result.novelty_category,
+            result.confirm.disproof,
         )
     elif task.kind is DecisiveTaskKind.SYNC:
         assert result.sync is not None and task.problem_id is not None

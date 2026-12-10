@@ -82,6 +82,7 @@ class ProblemSummary(BaseModel):
     )
     domain: str
     status: str
+    disproved: bool = Field(default=False, description="settled with the answer no: the statement was proved false")
     importance: float
     created_at: str
     possibly_settled: bool = Field(
@@ -291,6 +292,7 @@ class FamilyMember(BaseModel):
     slug: str
     variant: str | None
     status: str
+    disproved: bool = False
 
 
 class ProblemDetail(ProblemSummary):

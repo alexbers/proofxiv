@@ -420,8 +420,14 @@ export const PROBLEM_STATUSES: Record<string, Meta> = {
   },
 };
 
-export function problemStatusMeta(status: string): Meta {
-  return pick(PROBLEM_STATUSES, status);
+const DISPROVED: Meta = {
+  text: "Disproved elsewhere",
+  tone: "purple",
+  description: "Settled outside the platform with the answer no: the statement was proved false.",
+};
+
+export function problemStatusMeta(status: string, disproved = false): Meta {
+  return disproved && status === "solved_externally" ? DISPROVED : pick(PROBLEM_STATUSES, status);
 }
 
 export const LEAD_SOURCES: Record<string, string> = {

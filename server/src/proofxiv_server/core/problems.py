@@ -545,7 +545,10 @@ async def problem_detail(session: AsyncSession, problem: Problem) -> dict[str, A
     return {
         "federation": await papers_for_problem(session, problem.id),
         "part_of": problem.part_of,
-        "family": [{"slug": p.slug, "variant": p.variant, "status": p.status.value} for p in family],
+        "family": [
+            {"slug": p.slug, "variant": p.variant, "status": p.status.value, "disproved": p.disproved}
+            for p in family
+        ],
         "leads": [lead_json(lead) for lead in await problem_leads(session, problem.id)],
         "approaches": await approaches_of(session, problem),
         "quantities": records,

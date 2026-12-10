@@ -2157,6 +2157,11 @@ export interface components {
             variant: string | null;
             /** Status */
             status: string;
+            /**
+             * Disproved
+             * @default false
+             */
+            disproved: boolean;
         };
         /** FederatedPaperOut */
         FederatedPaperOut: {
@@ -3467,6 +3472,12 @@ export interface components {
             domain: string;
             /** Status */
             status: string;
+            /**
+             * Disproved
+             * @description settled with the answer no: the statement was proved false
+             * @default false
+             */
+            disproved: boolean;
             /** Importance */
             importance: number;
             /** Created At */
@@ -3615,6 +3626,12 @@ export interface components {
             domain: string;
             /** Status */
             status: string;
+            /**
+             * Disproved
+             * @description settled with the answer no: the statement was proved false
+             * @default false
+             */
+            disproved: boolean;
             /** Importance */
             importance: number;
             /** Created At */

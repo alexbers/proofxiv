@@ -193,8 +193,8 @@ export function NoveltyChip({ category, status }: { category: string | null; sta
   return null;
 }
 
-export function ProblemStatusChip({ status }: { status: string }) {
-  return <MetaChip meta={problemStatusMeta(status)} />;
+export function ProblemStatusChip({ status, disproved = false }: { status: string; disproved?: boolean }) {
+  return <MetaChip meta={problemStatusMeta(status, disproved)} />;
 }
 
 /** An unchecked sign from outside that an open problem is already settled (the automatic watch). */

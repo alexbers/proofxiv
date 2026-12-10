@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from proofxiv_protocol.enums import ProblemStatus
 from proofxiv_protocol.problems import ProblemProposal, SourceRef
-from proofxiv_server.core import watch
+from proofxiv_server.core import decisive, watch
 
 from .conftest import Api
 
@@ -333,4 +333,56 @@ async def test_decision_rewrites_the_watch_summary(transport):
         assert found[no.id].summary == events.WATCH_PREFIX[False] + "Registered."
         await events.revert_event(s, found[yes.id])  # its signing key was revoked: waits for a new check
         assert found[yes.id].summary == events.WATCH_PREFIX[None] + "Registered."
+        await s.rollback()
+
+
+async def test_a_confirmed_disproof_marks_the_problem(transport):
+    """A solved event whose check found a disproof settles the problem with the answer no."""
+    from proofxiv_server.core import events
+    from proofxiv_server.core.problems import create_problem
+    from proofxiv_server.db.models import ExternalEvent
+    from proofxiv_server.db.session import sessionmaker
+    from sqlalchemy import select
+
+    async with sessionmaker()() as s:
+        p = await create_problem(s, proposal("erdos_999.variants.false"), None, ProblemStatus.OPEN, origin="formal-conjectures")
+        await watch.record_lead(s, p, "palomar", "https://palomar.example/neg", "A disproof", "Registered.", strong=True)
+        await s.commit()
+        event = (await s.execute(select(ExternalEvent).where(ExternalEvent.problem_id == p.id))).scalar_one()
+        await events.apply_event(s, event, True, "The entry proves the negation.", disproof=True)
+        await s.commit()
+        slug = p.slug
+    listed = {x["slug"]: x for x in await Api(transport).get("/problems", params={"status": "solved_externally", "limit": 200})}
+    assert listed[slug]["disproved"] is True
+    assert (await Api(transport).get(f"/problems/{slug}"))["disproved"] is True
+    async with sessionmaker()() as s:
+        found = [x for x in (await decisive.digest_materials(s))["events"] if x["problem"] and x["problem"]["slug"] == slug]
+        assert found and found[0]["problem"]["disproved"] is True and found[0]["check"].startswith("The entry proves")
+        event = await s.get(ExternalEvent, event.id)
+        await events.revert_event(s, event)
+        p = await s.get(type(p), p.id)
+        assert p.status is ProblemStatus.OPEN and p.disproved is False
+        await s.rollback()
+
+
+async def test_finishing_a_run_cancels_its_digest(transport):
+    """A digest is leased only within its run: left over, it would wait in the queue forever."""
+    from types import SimpleNamespace
+
+    from proofxiv_protocol.enums import DecisiveTaskKind, DecisiveTaskStatus
+    from proofxiv_server.db.models import DecisiveTask, Operator, WeeklyRun
+    from proofxiv_server.db.session import sessionmaker
+    from sqlalchemy import select
+
+    async with sessionmaker()() as s:
+        operator = (await s.execute(select(Operator.id).limit(1))).scalar_one()
+        run = WeeklyRun(operator_id=operator, budget={})
+        s.add(run)
+        await s.flush()
+        digest = DecisiveTask(kind=DecisiveTaskKind.DIGEST, status=DecisiveTaskStatus.READY, weekly_run_id=run.id, base_priority=10.0)
+        s.add(digest)
+        await s.flush()
+        await decisive.finish_weekly_run(s, SimpleNamespace(id=operator), run.id, {})
+        await s.refresh(digest)
+        assert digest.status is DecisiveTaskStatus.CANCELLED
         await s.rollback()
