@@ -7,21 +7,28 @@ Sources, each read on its own schedule by the jobs loop (`run_due`):
   solved; strong for the main statement `erdos_N`, weak for its variants and parts;
 - the Palomar registry of Lean proofs (daily): an entry that proves the statement's qualified name
   is a strong lead (and the link formal-conjectures asks for when a problem is marked solved);
+- Left to Solve (daily), where agents prove statements copied from formal-conjectures in pull
+  requests that Lean checks: one it marks solved is a strong lead, one whose proof passed Lean while
+  its statement is still being compared with the source (or a solution claimed and not verified)
+  is a weak lead. Its copy of a statement can differ from ours, which the weekly check compares;
 - pull requests to formal-conjectures (hourly, as a queue): a PR that changes a statement's file is
   a weak lead, someone is working on it upstream;
 - GitHub code search for the statement's name (only with PROOFXIV_GITHUB_TOKEN): repositories that
   mention it, a weak lead (this is how a prior solution of OEIS A060841 was found).
 
 A lead is shown on the problem page and in the precheck; a strong one also becomes an unconfirmed
-`solved` event for the weekly run to confirm (`auto_source` set: nobody earns points for it).
+`solved` event for the weekly run to confirm (`auto_source` set: nobody earns points for it). A
+problem has at most one such event waiting: more strong leads join it rather than add checks.
 """
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 import tarfile
 import uuid
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -53,6 +60,8 @@ FC_TARBALL = f"https://codeload.github.com/{FC_REPO}/tar.gz/refs/heads/main"
 ERDOS_YAML = "https://raw.githubusercontent.com/teorth/erdosproblems/main/data/problems.yaml"
 PALOMAR_RESULTS = "https://data.palomar-registry.org/api/v1/results"
 PALOMAR_ENTRY = "https://palomar-registry.org/entry.html?id={id}"
+LTS_PROBLEMS = "https://lefttosolve.com/api/problems"
+LTS_PAGE = "https://lefttosolve.com/p/{id}"
 GITHUB_API = "https://api.github.com"
 
 OPEN_STATES = (ProblemStatus.OPEN, ProblemStatus.PROPOSED)
@@ -87,6 +96,12 @@ _DECL = re.compile(
 _CATEGORY = re.compile(r"\bcategory\s+(research\s+(?:open|solved)|[A-Za-z_]+)")
 _FORMAL_PROOF = re.compile(r'formal_proof\s+using\s+\w+\s+at\s+"([^"]+)"')
 _BLOB = re.compile(r"formal-conjectures/blob/[^/]+/(.+)$")
+_PINNED = re.compile(r"(/formal-conjectures/blob/)[0-9a-f]{7,40}/")
+
+
+def stable_url(url: str) -> str:
+    """A formal-conjectures link at `main` instead of a commit: one lead, whatever commit it was seen at."""
+    return _PINNED.sub(r"\1main/", url)
 
 
 def parse_upstream(path: str, text: str) -> list[UpstreamDecl]:
@@ -170,11 +185,36 @@ async def _watch_operator(session: AsyncSession) -> uuid.UUID:
     return operator.id
 
 
+async def _waiting_solved(session: AsyncSession, problem_id: uuid.UUID) -> ExternalEvent | None:
+    """The oldest `solved` event of a problem that the weekly run has not decided yet."""
+    return (
+        await session.execute(
+            select(ExternalEvent)
+            .where(
+                ExternalEvent.problem_id == problem_id,
+                ExternalEvent.kind == ExternalEventKind.SOLVED,
+                ExternalEvent.confirmed.is_(None),
+            )
+            .order_by(ExternalEvent.created_at)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+def _also(event: ExternalEvent, detail: str, url: str) -> None:
+    """Name one more source on a waiting watch event, for the check to see (a participant's text stays theirs)."""
+    note = f" Also: {detail} ({url})"
+    if event.auto_source and url != event.source_url and url not in event.summary and len(event.summary) + len(note) <= 4000:
+        event.summary += note
+
+
 async def record_lead(
-    session: AsyncSession, problem: Problem, source: str, url: str, title: str, detail: str, strong: bool
+    session: AsyncSession, problem: Problem, source: str, url: str, title: str, detail: str, strong: bool,
+    event_url: str | None = None,
 ) -> ProblemLead:
     """Add a lead or refresh it; a new strong lead on an open problem becomes an unconfirmed
-    `solved` event for the weekly run."""
+    `solved` event for the weekly run, or joins the one already waiting. The event links
+    `event_url` when the lead's own link is not pinned (a formal-conjectures file at `main`)."""
     lead = (
         await session.execute(
             select(ProblemLead).where(ProblemLead.problem_id == problem.id, ProblemLead.source == source, ProblemLead.url == url)
@@ -186,10 +226,15 @@ async def record_lead(
     lead.title, lead.detail, lead.strong, lead.last_seen_at = title[:1000], detail[:4000], strong, now()
     await session.flush()
     if strong and lead.event_id is None and problem.status in OPEN_STATES:
+        waiting = await _waiting_solved(session, problem.id)
+        if waiting is not None:
+            _also(waiting, detail, event_url or url)
+            lead.event_id = waiting.id
+            return lead
         event = ExternalEvent(
             kind=ExternalEventKind.SOLVED,
             problem_id=problem.id,
-            source_url=url,
+            source_url=event_url or url,
             source_title=title[:1000],
             summary=f"{WATCH_PREFIX[None]}{detail}"[:4000],
             reported_by=await _watch_operator(session),
@@ -233,7 +278,7 @@ async def apply_formal_conjectures(
             upstream["missing"] = True
             if problem.status in OPEN_STATES:
                 await record_lead(
-                    session, problem, "formal-conjectures", blob, "No longer in formal-conjectures",
+                    session, problem, "formal-conjectures", stable_url(blob), "No longer in formal-conjectures",
                     f"`{written}` is not in {path} at commit {commit[:12]}: renamed, moved or removed upstream.", False,
                 )
                 stats["leads"] += 1
@@ -244,10 +289,11 @@ async def apply_formal_conjectures(
                 solved = decl.category == "research solved"
                 link = f" with a formal proof at {decl.formal_proof}" if decl.formal_proof else ""
                 await record_lead(
-                    session, problem, "formal-conjectures", decl.formal_proof or blob,
+                    session, problem, "formal-conjectures", decl.formal_proof or stable_url(blob),
                     f"formal-conjectures tags it `{decl.category}`",
                     f"`{decl.qualified}` in {path} is tagged `category {decl.category}` at commit {commit[:12]}{link}.",
                     solved,
+                    event_url=decl.formal_proof or blob,
                 )
                 stats["leads"] += 1
         problem.upstream = upstream
@@ -298,6 +344,34 @@ async def apply_palomar(session: AsyncSession, entries: list[dict[str, Any]]) ->
             f"{str(entry.get('published_at', ''))[:10]}).",
             True,
         )
+        stats["leads"] += 1
+    return stats
+
+
+async def apply_lefttosolve(session: AsyncSession, items: list[dict[str, Any]], commit: str) -> dict[str, int]:
+    """Items of the Left to Solve list, keyed by the qualified name of the formal-conjectures
+    statement they copied (at `commit`): solved is a strong lead, a proof whose statement is still
+    being checked there or a claimed solution is a weak one (open problems only)."""
+    by_name = {str(i.get("id")): i for i in items if i.get("solved") or i.get("pending") or i.get("claimed")}
+    stats = {"items": len(by_name), "leads": 0}
+    at = f" (its copy of formal-conjectures at {commit[:12]})" if commit else ""
+    for problem in await _catalog(session):
+        name = (problem.upstream or {}).get("name")
+        item = by_name.get(name) if name else None
+        if item is None or (not item.get("solved") and problem.status not in OPEN_STATES):
+            continue
+        what = "a known result" if item.get("kind") == "known" else "an open problem"
+        if item.get("solved"):
+            title, strong = "Left to Solve: solved", True
+            detail = (f"Left to Solve marks `{name}` solved{at}, as {what}: a Lean proof passed its checker. "
+                      "Its statement can differ from ours.")
+        elif item.get("pending"):
+            title, strong = "Left to Solve: proof accepted, statement being checked", False
+            detail = f"Lean accepted a proof of `{name}` on Left to Solve{at}; it still compares that statement with the source."
+        else:
+            title, strong = "Left to Solve: solution claimed", False
+            detail = f"Left to Solve lists a claimed, unverified solution of `{name}`."
+        await record_lead(session, problem, "lefttosolve", LTS_PAGE.format(id=name), title, detail, strong)
         stats["leads"] += 1
     return stats
 
@@ -358,6 +432,65 @@ async def apply_code_hits(session: AsyncSession, problem: Problem, needle: str, 
     return count
 
 
+async def merge_duplicates(session: AsyncSession) -> dict[str, int]:
+    """Undo what earlier versions did: a formal-conjectures lead per upstream commit, and so a
+    `solved` event and a weekly check per commit. Leads become one per file at `main`; a problem
+    keeps one waiting watch event (none once settled), the others go with their unleased checks."""
+    stats = {"leads": 0, "events": 0}
+    fc_leads = (await session.execute(select(ProblemLead).where(ProblemLead.source == "formal-conjectures"))).scalars()
+    kept: dict[tuple[uuid.UUID, str], ProblemLead] = {}
+    for lead in sorted(fc_leads, key=lambda lead: lead.last_seen_at, reverse=True):
+        key = (lead.problem_id, stable_url(lead.url))
+        if key in kept:
+            kept[key].event_id = kept[key].event_id or lead.event_id
+            await session.delete(lead)
+            stats["leads"] += 1
+        else:
+            kept[key] = lead
+    await session.flush()
+    for (_, url), lead in kept.items():
+        lead.url = url
+    await session.flush()
+
+    waiting = (
+        await session.execute(
+            select(ExternalEvent)
+            .where(
+                ExternalEvent.kind == ExternalEventKind.SOLVED,
+                ExternalEvent.confirmed.is_(None),
+                ExternalEvent.auto_source.is_not(None),
+                ExternalEvent.problem_id.is_not(None),
+            )
+            .order_by(ExternalEvent.created_at)
+        )
+    ).scalars()
+    by_problem: dict[uuid.UUID, list[ExternalEvent]] = defaultdict(list)
+    for event in waiting:
+        assert event.problem_id is not None
+        by_problem[event.problem_id].append(event)
+    for problem_id, found in by_problem.items():
+        problem = await session.get(Problem, problem_id)
+        assert problem is not None
+        keep = await _waiting_solved(session, problem_id) if problem.status in OPEN_STATES else None
+        for event in found:
+            if keep is not None and event.id == keep.id:
+                continue
+            tasks = list((await session.execute(select(DecisiveTask).where(DecisiveTask.event_id == event.id))).scalars())
+            if any(t.status in (DecisiveTaskStatus.LEASED, DecisiveTaskStatus.DONE) for t in tasks):
+                continue  # a weekly run has it now; it is merged next time
+            if keep is not None and event.auto_source != keep.auto_source:
+                _also(keep, event.summary.removeprefix(WATCH_PREFIX[None]), event.source_url)
+            for lead in (await session.execute(select(ProblemLead).where(ProblemLead.event_id == event.id))).scalars():
+                lead.event_id = keep.id if keep is not None else None
+            for task in tasks:
+                await session.delete(task)
+            await session.flush()
+            await session.delete(event)
+            stats["events"] += 1
+    await session.flush()
+    return stats
+
+
 # --- fetching and scheduling ----------------------------------------------------------------------
 
 
@@ -387,9 +520,10 @@ async def watch_formal_conjectures(client: httpx.AsyncClient, state: dict[str, A
     response.raise_for_status()
     decls, commit = parse_tarball(response.content)
     async with sessionmaker()() as session:
+        merged = await merge_duplicates(session)
         stats = await apply_formal_conjectures(session, decls, commit)
         await session.commit()
-    return {**stats, "commit": commit}
+    return {**stats, "commit": commit, "merged_leads": merged["leads"], "merged_events": merged["events"]}
 
 
 async def watch_erdos(client: httpx.AsyncClient, state: dict[str, Any]) -> dict[str, Any]:
@@ -416,6 +550,29 @@ async def watch_palomar(client: httpx.AsyncClient, state: dict[str, Any]) -> dic
         stats = await apply_palomar(session, entries)
         await session.commit()
     return stats
+
+
+async def watch_lefttosolve(client: httpx.AsyncClient, state: dict[str, Any]) -> dict[str, Any]:
+    """The whole list (about 63,000 items, 200 a page: the largest page it serves), politely;
+    only Lean-named items are kept."""
+    items: list[dict[str, Any]] = []
+    commit, offset = "", 0
+    for _ in range(1000):
+        if offset:
+            await asyncio.sleep(0.2)
+        response = await client.get(LTS_PROBLEMS, params={"limit": "200", "offset": str(offset)})
+        response.raise_for_status()
+        page = response.json()
+        got = page.get("items") or []
+        commit = str((page.get("upstream") or {}).get("commit") or commit)
+        items += [i for i in got if isinstance(i, dict) and "." in str(i.get("id", ""))]
+        offset += len(got)
+        if not got or offset >= int(page.get("total") or 0):
+            break
+    async with sessionmaker()() as session:
+        stats = await apply_lefttosolve(session, items, commit)
+        await session.commit()
+    return {**stats, "read": offset, "commit": commit}
 
 
 async def watch_pulls(client: httpx.AsyncClient, state: dict[str, Any]) -> dict[str, Any]:
@@ -490,6 +647,7 @@ SCHEDULE: dict[str, tuple[timedelta, Watcher]] = {
     "formal-conjectures": (timedelta(hours=24), watch_formal_conjectures),
     "erdosproblems": (timedelta(hours=24), watch_erdos),
     "palomar": (timedelta(hours=24), watch_palomar),
+    "lefttosolve": (timedelta(hours=24), watch_lefttosolve),
     "formal-conjectures-pr": (timedelta(hours=1), watch_pulls),
     "github": (timedelta(minutes=10), watch_code),
 }

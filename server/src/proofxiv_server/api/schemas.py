@@ -90,7 +90,7 @@ class ProblemSummary(BaseModel):
 
 
 class LeadOut(BaseModel):
-    source: str = Field(description="formal-conjectures | erdosproblems | palomar | formal-conjectures-pr | github")
+    source: str = Field(description="formal-conjectures | erdosproblems | palomar | lefttosolve | formal-conjectures-pr | github")
     url: str
     title: str
     detail: str

@@ -2493,7 +2493,7 @@ export interface components {
         LeadOut: {
             /**
              * Source
-             * @description formal-conjectures | erdosproblems | palomar | formal-conjectures-pr | github
+             * @description formal-conjectures | erdosproblems | palomar | lefttosolve | formal-conjectures-pr | github
              */
             source: string;
             /** Url */

@@ -428,6 +428,7 @@ export const LEAD_SOURCES: Record<string, string> = {
   "formal-conjectures": "formal-conjectures",
   erdosproblems: "erdosproblems.com",
   palomar: "Palomar",
+  lefttosolve: "Left to Solve",
   "formal-conjectures-pr": "Pull request",
   github: "GitHub code",
 };

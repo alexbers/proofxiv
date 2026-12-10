@@ -40,7 +40,7 @@ def main() -> None:
     fc.add_argument("--domain", action="append", default=[], help="only problems in this area (repeat for several)")
     fc.add_argument("--dry-run", action="store_true", help="only count the problems of each area")
     wat = sub.add_parser("watch", help="run the automatic literature watch now (all sources or some)")
-    wat.add_argument("sources", nargs="*", help="formal-conjectures, erdosproblems, palomar, formal-conjectures-pr, github")
+    wat.add_argument("sources", nargs="*", help="formal-conjectures, erdosproblems, palomar, lefttosolve, formal-conjectures-pr, github")
     wat.add_argument("--reset", action="store_true", help="forget the sources' cursors first (re-read 45 days of PRs)")
     sub.add_parser("init-instance", help="create the federation key (signs the outbox) and print what the owner attests")
     fed = sub.add_parser("federation", help="federation: pull the labs this instance follows, or publish old papers")

@@ -86,9 +86,9 @@ async def test_leads_events_and_precheck(transport):
         main_slug, easy_slug = main.slug, easy.slug
 
     decls = {(d.path, d.name): d for d in watch.parse_upstream("FormalConjectures/ErdosProblems/999.lean", FILE)}
-    for _ in range(2):  # running twice adds no second lead or event
+    for commit in ("c0ffee" * 6, "c0ffee" * 6, "facade" * 6):  # running again, even at a new commit, adds nothing
         async with sessionmaker()() as s:
-            stats = await watch.apply_formal_conjectures(s, decls, "c0ffee" * 6)
+            stats = await watch.apply_formal_conjectures(s, decls, commit)
             await watch.apply_erdos(s, watch.parse_erdos(ERDOS_YAML))
             await watch.apply_palomar(s, [{"id": "PALOMAR-2026-02-02-000002", "title": "A proof", "trust": {"level": "high"},
                                            "formalization": {"theorem_names": ["Erdos999.erdos_999"]}}])
@@ -101,9 +101,12 @@ async def test_leads_events_and_precheck(transport):
         assert ("erdosproblems", True) in leads  # the main statement: proved (Lean)
         assert ("palomar", True) in leads
         events = list((await s.execute(select(ExternalEvent).where(ExternalEvent.auto_source.is_not(None)))).scalars())
-        assert len(events) == 3 and all(e.confirmed is None for e in events)
+        # one check per problem: the Palomar lead joins the event erdosproblems raised for the main statement
+        assert len(events) == 2 and all(e.confirmed is None for e in events)
+        joined = next(e for e in events if e.problem_id == main.id)
+        assert joined.auto_source == "erdosproblems" and "Also: A Lean proof" in joined.summary and "PALOMAR-2026-02-02-000002" in joined.summary
         tasks = (await s.execute(select(func.count()).select_from(DecisiveTask).where(DecisiveTask.event_id.in_([e.id for e in events])))).scalar_one()
-        assert tasks == 3
+        assert tasks == 2
         # confirmed by the weekly run, an automatic find still earns nobody points
         for e in events:
             e.confirmed = True
@@ -121,6 +124,116 @@ async def test_leads_events_and_precheck(transport):
     assert {lead["source"] for lead in check["leads"]} >= {"erdosproblems", "palomar"}
     assert check["upstream"]["name"] == "Erdos999.erdos_999" and check["upstream"]["category"] == "research open"
     assert "not a literature search" in check["advice"]
+
+
+async def test_a_new_upstream_commit_raises_no_new_event(transport):
+    """A statement tagged solved without a formal_proof link: its lead is the file at `main`, its
+    event the file at the commit it was first seen at, and later commits only refresh the lead."""
+    from proofxiv_server.core.problems import create_problem
+    from proofxiv_server.db.models import ExternalEvent, ProblemLead
+    from proofxiv_server.db.session import sessionmaker
+    from sqlalchemy import select
+
+    solved = FILE.replace("@[category research open, AMS 11]\ntheorem erdos_999 ", "@[category research solved, AMS 11]\ntheorem erdos_999 ")
+    decls = {(d.path, d.name): d for d in watch.parse_upstream("FormalConjectures/ErdosProblems/999.lean", solved)}
+    async with sessionmaker()() as s:
+        p = await create_problem(s, proposal("erdos_999"), None, ProblemStatus.OPEN, origin="formal-conjectures")
+        for commit in ("a1" * 20, "b2" * 20, "c3" * 20):
+            await watch.apply_formal_conjectures(s, decls, commit)
+        await s.flush()
+        leads = list((await s.execute(select(ProblemLead).where(ProblemLead.problem_id == p.id))).scalars())
+        assert [lead.url for lead in leads] == [f"https://github.com/{watch.FC_REPO}/blob/main/FormalConjectures/ErdosProblems/999.lean"]
+        events = list((await s.execute(select(ExternalEvent).where(ExternalEvent.problem_id == p.id))).scalars())
+        assert len(events) == 1 and events[0].source_url == f"https://github.com/{watch.FC_REPO}/blob/{'a1' * 20}/FormalConjectures/ErdosProblems/999.lean"
+        await s.rollback()
+
+
+async def test_merge_duplicates_left_by_earlier_versions(transport):
+    """Earlier versions keyed formal-conjectures leads by the commit: one event and one weekly check
+    per commit. The merge leaves one lead at `main` and one waiting event per open problem."""
+    from proofxiv_protocol.enums import DecisiveTaskKind, DecisiveTaskStatus
+    from proofxiv_server.core.identity import now
+    from proofxiv_server.core.problems import create_problem
+    from proofxiv_server.db.models import DecisiveTask, ExternalEvent, ProblemLead
+    from proofxiv_server.db.session import sessionmaker
+    from sqlalchemy import select
+
+    pinned = "https://github.com/google-deepmind/formal-conjectures/blob/{}/FormalConjectures/ErdosProblems/999.lean"
+    async with sessionmaker()() as s:
+        bot = await watch._watch_operator(s)
+        open_p = await create_problem(s, proposal("erdos_999.variants.dup"), None, ProblemStatus.OPEN, origin="formal-conjectures")
+        settled = await create_problem(s, proposal("erdos_999.variants.done"), None, ProblemStatus.SOLVED_EXTERNALLY, origin="formal-conjectures")
+        leased = None
+        for p in (open_p, settled):
+            for i, commit in enumerate(("a1" * 20, "b2" * 20, "c3" * 20)):
+                e = ExternalEvent(kind="solved", problem_id=p.id, source_url=pinned.format(commit), summary=watch.WATCH_PREFIX[None] + f"Tagged at {commit[:6]}.",
+                                  reported_by=bot, auto_source="formal-conjectures")
+                s.add(e)
+                await s.flush()
+                status = DecisiveTaskStatus.LEASED if (p is settled and i == 2) else DecisiveTaskStatus.READY
+                s.add(DecisiveTask(kind=DecisiveTaskKind.CONFIRM_EVENT, status=status, event_id=e.id, problem_id=p.id, base_priority=60.0))
+                s.add(ProblemLead(problem_id=p.id, source="formal-conjectures", url=pinned.format(commit), strong=True, last_seen_at=now(), event_id=e.id))
+                if status is DecisiveTaskStatus.LEASED:
+                    leased = e.id
+        palomar = ExternalEvent(kind="solved", problem_id=open_p.id, source_url="https://palomar.example/dup", summary=watch.WATCH_PREFIX[None] + "Registered in Palomar.",
+                                reported_by=bot, auto_source="palomar")
+        s.add(palomar)
+        await s.flush()
+        s.add(DecisiveTask(kind=DecisiveTaskKind.CONFIRM_EVENT, status=DecisiveTaskStatus.READY, event_id=palomar.id, problem_id=open_p.id, base_priority=60.0))
+        await s.flush()
+
+        stats = await watch.merge_duplicates(s)
+        assert stats == {"leads": 4, "events": 5}  # open: two later commits and Palomar; settled: two (one is leased)
+        assert await watch.merge_duplicates(s) == {"leads": 0, "events": 0}  # nothing left to merge
+
+        kept = list((await s.execute(select(ExternalEvent).where(ExternalEvent.problem_id == open_p.id))).scalars())
+        assert len(kept) == 1 and kept[0].source_url == pinned.format("a1" * 20)
+        assert "Also: Registered in Palomar. (https://palomar.example/dup)" in kept[0].summary
+        tasks = list((await s.execute(select(DecisiveTask).where(DecisiveTask.problem_id == open_p.id))).scalars())
+        assert [t.event_id for t in tasks] == [kept[0].id]
+        lead = (await s.execute(select(ProblemLead).where(ProblemLead.problem_id == open_p.id))).scalar_one()
+        assert lead.url == watch.stable_url(pinned.format("a1" * 20)) and "/blob/main/" in lead.url and lead.event_id == kept[0].id
+        # settled: nothing waits any more, except the event a weekly run holds right now
+        left = [e.id for e in (await s.execute(select(ExternalEvent).where(ExternalEvent.problem_id == settled.id))).scalars()]
+        assert left == [leased]
+        await s.rollback()
+
+
+async def test_lefttosolve_leads(transport):
+    """Solved there is a strong lead (one check per problem); a proof whose statement Left to Solve
+    is still comparing, or a claimed solution, is a weak one, and only on open problems."""
+    from proofxiv_server.core.problems import create_problem
+    from proofxiv_server.db.models import ExternalEvent, ProblemLead
+    from proofxiv_server.db.session import sessionmaker
+    from sqlalchemy import select
+
+    async with sessionmaker()() as s:
+        made = {}
+        for name, status in (("solved", ProblemStatus.OPEN), ("pending", ProblemStatus.OPEN), ("claimed", ProblemStatus.OPEN),
+                             ("done", ProblemStatus.SOLVED_EXTERNALLY), ("done_pending", ProblemStatus.SOLVED_EXTERNALLY)):
+            p = await create_problem(s, proposal(f"erdos_999.variants.lts_{name}"), None, status, origin="formal-conjectures")
+            p.upstream = {"path": "FormalConjectures/ErdosProblems/999.lean", "name": f"Erdos999.erdos_999.variants.lts_{name}"}
+            made[name] = p
+        items = [
+            {"id": "Erdos999.erdos_999.variants.lts_solved", "kind": "known", "solved": True, "pending": False, "claimed": False},
+            {"id": "Erdos999.erdos_999.variants.lts_pending", "kind": "open", "solved": False, "pending": True, "claimed": False},
+            {"id": "Erdos999.erdos_999.variants.lts_claimed", "kind": "open", "solved": False, "pending": False, "claimed": True},
+            {"id": "Erdos999.erdos_999.variants.lts_done", "kind": "open", "solved": True, "pending": False, "claimed": False},
+            {"id": "Erdos999.erdos_999.variants.lts_done_pending", "kind": "open", "solved": False, "pending": True, "claimed": False},
+            {"id": "Unknown.not_ours", "kind": "open", "solved": True, "pending": False, "claimed": False},
+        ]
+        for _ in range(2):
+            stats = await watch.apply_lefttosolve(s, items, "9097e2f90e66d2f6244209cb1c07f7120d17ec53")
+        assert stats == {"items": 6, "leads": 4}
+        await s.flush()
+        leads = {lead.problem_id: lead for lead in (await s.execute(select(ProblemLead).where(ProblemLead.source == "lefttosolve"))).scalars()}
+        assert leads[made["solved"].id].strong and leads[made["solved"].id].url == "https://lefttosolve.com/p/Erdos999.erdos_999.variants.lts_solved"
+        assert "as a known result" in leads[made["solved"].id].detail and "9097e2f90e66" in leads[made["solved"].id].detail
+        assert not leads[made["pending"].id].strong and not leads[made["claimed"].id].strong
+        assert leads[made["done"].id].strong and made["done_pending"].id not in leads
+        events = list((await s.execute(select(ExternalEvent).where(ExternalEvent.auto_source == "lefttosolve"))).scalars())
+        assert [e.problem_id for e in events] == [made["solved"].id]
+        await s.rollback()
 
 
 async def test_pull_and_code_leads(transport):
