@@ -55,10 +55,13 @@ services:
     restart: unless-stopped
     environment:
       API_INTERNAL_URL: http://api:8000  # server-side rendering talks to the API directly
+      # Node takes about half the container limit for its heap by default; with 512m the heap
+      # (259 MB) ran out up to several times a day and the server restarted
+      NODE_OPTIONS: --max-old-space-size=768
     depends_on: [api]
     deploy:
       resources:
-        limits: {memory: 512m}
+        limits: {memory: 1g}
 
   caddy:
     image: caddy:2
