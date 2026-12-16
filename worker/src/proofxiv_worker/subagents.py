@@ -20,7 +20,7 @@ from typing import Any
 from proofxiv_protocol.signing import SignedBundle
 from proofxiv_protocol.trusted import DecisiveTaskSpec
 
-from . import config, prompts, reviewer_guard, sandbox, weekly
+from . import cluster, config, prompts, reviewer_guard, sandbox, weekly
 from .client import Client
 from .harness import HarnessResult
 from .outputs import OUTPUT_FOR_KIND, schema_for
@@ -126,6 +126,25 @@ def run_sandboxed(ws: Path, command: list[str], minutes: float, ram_gb: float, b
     if result.out_of_memory:
         sys.stderr.write("\n[sandbox: out of memory]\n")
     return result.returncode if result.returncode is not None else 124
+
+
+def run_on_cluster(
+    cfg: config.ClusterConfig, ws: Path, command: list[str], minutes: float, ram_gb: float, cores: int,
+    tasks: int, job: str | None, wait_minutes: float,
+) -> int:
+    """The same sandbox as a Slurm job: start one (or pick up `job`) and wait a bounded time."""
+    ws = ws.resolve()
+    if not (ws / "spec.json").exists() or not (ws / "files").is_dir():
+        raise RuntimeError(f"{ws} is not a prepared task workspace")
+    (ws / "scratch").mkdir(exist_ok=True)
+    try:
+        if job is None:
+            job = cluster.submit(cfg, ws, command, minutes, ram_gb, cores, tasks)
+            print(f"[cluster: job {job} queued]", file=sys.stderr)
+        return cluster.collect(cfg, ws, job, wait_minutes * 60)
+    except cluster.ClusterError as exc:
+        print(f"[cluster: {exc}]", file=sys.stderr)
+        return 2
 
 
 AGENT_TEMPLATE = """---

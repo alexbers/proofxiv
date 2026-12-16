@@ -20,6 +20,25 @@ class HarnessConfig(BaseModel):
     isolated: bool = Field(default=True, description="claude-code: --safe-mode (no user customizations)")
 
 
+class ClusterConfig(BaseModel):
+    """A Slurm cluster for long or parallel sandboxed checks (`proofxiv sandbox --cluster`)."""
+
+    host: str = Field(description="ssh destination, e.g. user@login-node")
+    root: str = Field(description="a private directory on the cluster's shared file system")
+    partitions: list[str] = Field(description="Slurm partitions to submit to, in order of preference")
+    bwrap: str = Field(default="bwrap", description="bubblewrap on the compute nodes")
+    ro_paths: list[str] = Field(default_factory=list, description="toolchains bound read-only into the sandbox")
+    path: list[str] = Field(default_factory=list, description="PATH entries in front of /usr/bin:/bin")
+    max_minutes: int = 1200
+    max_cores: int = 36
+    max_ram_gb: float = 64
+    max_tasks: int = 1000
+    max_running: int = Field(default=100, description="tasks of one job running at once (a shared cluster)")
+    scratch_cap_gb: float = Field(default=10, description="a job is killed when its scratch/ grows past this")
+    file_cap_gb: float = Field(default=1, description="the largest file a job may write or bring back")
+    fetch_cap_gb: float = Field(default=2, description="scratch/ larger than this is not copied back")
+
+
 class Config(BaseModel):
     server: str = "http://127.0.0.1:8000"
     token: str | None = None
@@ -46,6 +65,7 @@ class Config(BaseModel):
     contact_email: str | None = Field(
         default=None, description="sent to Crossref and arXiv with bibliography lookups (polite pool)"
     )
+    cluster: ClusterConfig | None = None
     runner_ram_gb: float = 8
     runner_cores: int = 2
     runner_minutes: int = 60
@@ -81,6 +101,18 @@ def load() -> Config:
     if not config.token and token_path().exists():  # a token saved by an agent
         config.token = token_path().read_text().strip() or None
     return config
+
+
+def cluster_for(workspace: Path) -> ClusterConfig | None:
+    """The cluster of this worker, or of the worker home that prepared a weekly task workspace
+    (<home>/work/weekly/<run>/<task>): a reviewer subagent runs the CLI without that home."""
+    found = load().cluster
+    parents = workspace.resolve().parents
+    if found is None and len(parents) > 3 and parents[1].name == "weekly" and parents[2].name == "work":
+        path = parents[3] / "config.json"
+        if path.is_file():
+            found = Config.model_validate_json(path.read_text()).cluster
+    return found
 
 
 def save(config: Config) -> None:

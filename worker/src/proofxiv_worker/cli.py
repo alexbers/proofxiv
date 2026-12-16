@@ -588,15 +588,32 @@ def unhide(target_type: str, target_id: str, reason: str) -> None:
 @app.command("sandbox")
 def sandbox_cmd(
     workspace: Path,
-    command: Annotated[list[str], typer.Argument(help="the command, after --")],
+    command: Annotated[list[str] | None, typer.Argument(help="the command, after --")] = None,
     minutes: Annotated[float, typer.Option(help="time limit")] = 10,
-    ram_gb: Annotated[float, typer.Option(help="memory limit")] = 4,
+    ram_gb: Annotated[float, typer.Option(help="memory limit (per task on the cluster)")] = 4,
+    cluster: Annotated[bool, typer.Option(help="run on the configured Slurm cluster")] = False,
+    cores: Annotated[int, typer.Option(help="cluster: cores per task")] = 1,
+    tasks: Annotated[int, typer.Option(help="cluster: run this many copies, with TASK_ID 0..tasks-1")] = 1,
+    job: Annotated[str | None, typer.Option(help="cluster: collect this earlier job instead of starting one")] = None,
+    wait: Annotated[float, typer.Option(help="cluster: minutes to wait for the job before returning")] = 8,
 ) -> None:
     """Run a command on a task's files in the sandbox: no network, files/ read-only, writes only
-    to scratch/. Usage: proofxiv sandbox <workspace> -- <command...>"""
+    to scratch/. Usage: proofxiv sandbox <workspace> -- <command...>
+
+    With --cluster the same sandbox runs as a Slurm job (up to the configured limits); if it is
+    not done within --wait minutes, collect it later: proofxiv sandbox <workspace> --job <id> --"""
     cfg = config.load()
+    if not command and job is None:
+        raise typer.BadParameter("give the command after --")
+    if cluster or job:
+        cluster_cfg = config.cluster_for(workspace)
+        if cluster_cfg is None:
+            raise typer.BadParameter("no cluster is configured")
+        raise typer.Exit(
+            subagents.run_on_cluster(cluster_cfg, workspace, command or [], minutes, ram_gb, cores, tasks, job, wait)
+        )
     backend = cfg.sandbox if cfg.sandbox != "none" else "bwrap"
-    raise typer.Exit(subagents.run_sandboxed(workspace, command, minutes, ram_gb, backend))
+    raise typer.Exit(subagents.run_sandboxed(workspace, command or [], minutes, ram_gb, backend))
 
 
 @app.command("check-output")
