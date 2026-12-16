@@ -48,6 +48,9 @@ import {
 } from "@/lib/labels";
 import { load, loadArtifactText, loadOr, serverApi } from "@/lib/server-api";
 
+/** Bytes of Lean source a paper page shows inline, over all its claims. */
+const LEAN_INLINE_BUDGET = 400_000;
+
 const getPaper = cache(async (id: string): Promise<PaperDetail> => {
   if (!isUuid(id)) notFound();
   return load(serverApi.GET("/api/v1/papers/{paper_id}", { params: { path: { paper_id: id } } }), {
@@ -146,14 +149,29 @@ export default async function PaperPage(props: PageProps<"/papers/[id]">) {
   const filesBlocked = paper.hidden;
   const hiddenReason = (paper.hidden_reason ?? "").replace(/[.\s]+$/, "");
 
-  // Lean sources of the claims, shown highlighted under each claim (small files only)
+  // Lean sources of the claims, shown highlighted under the first claim that uses each file (small
+  // files only, within a page budget): papers with many claims in one file rendered that file once
+  // per claim, hundreds of megabytes of HTML, and the server ran out of memory.
   const leanSources: Record<string, string | null> = {};
+  const leanShownAt: Record<string, string> = {}; // claim key -> the claim whose card shows its file
   if (!filesBlocked) {
+    const firstClaim: Record<string, string> = {};
+    let budget = LEAN_INLINE_BUDGET;
+    for (const claim of paper.claims) {
+      const file = specs[claim.key]?.lean_file;
+      if (!file || !files[file]) continue;
+      if (firstClaim[file]) {
+        leanShownAt[claim.key] = firstClaim[file];
+        continue;
+      }
+      const size = sizes[file] ?? Infinity;
+      if (size > 200_000 || size > budget) continue;
+      budget -= size;
+      firstClaim[file] = claim.key;
+    }
     await Promise.all(
-      paper.claims.map(async (claim) => {
-        const file = specs[claim.key]?.lean_file;
-        const sha = file ? files[file] : undefined;
-        if (file && sha && (sizes[file] ?? 0) <= 200_000) leanSources[claim.key] = await loadArtifactText(sha);
+      Object.entries(firstClaim).map(async ([file, key]) => {
+        leanSources[key] = await loadArtifactText(files[file]);
       }),
     );
   }
@@ -330,6 +348,7 @@ export default async function PaperPage(props: PageProps<"/papers/[id]">) {
                     spec={specs[claim.key]}
                     files={filesBlocked ? {} : files}
                     leanSource={leanSources[claim.key] ?? null}
+                    leanSourceAt={leanShownAt[claim.key] ?? null}
                     problemTitles={problemTitles}
                   />
                 ))}

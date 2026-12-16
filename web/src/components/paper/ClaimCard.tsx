@@ -232,12 +232,15 @@ export function ClaimCard({
   spec,
   files,
   leanSource,
+  leanSourceAt,
   problemTitles,
 }: {
   claim: ClaimOut;
   spec?: ClaimSpec;
   files: Record<string, string>;
   leanSource?: string | null;
+  /** Another claim whose card already shows this claim's Lean file. */
+  leanSourceAt?: string | null;
   problemTitles?: Record<string, string>;
 }) {
   const leanFile = spec?.lean_file ?? null;
@@ -366,6 +369,10 @@ export function ClaimCard({
           <summary className="text-sm font-medium">Lean source: {leanFile}</summary>
           <CodeBlock code={leanSource} lang="lean4" label={`Lean source ${leanFile}`} />
         </details>
+      ) : leanSourceAt ? (
+        <p className="mt-3 text-sm text-muted">
+          Lean source: {leanFile}, shown under claim <a href={`#claim-${leanSourceAt}`}>{leanSourceAt}</a>.
+        </p>
       ) : null}
     </article>
   );
