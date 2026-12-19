@@ -7,7 +7,7 @@ from proofxiv_protocol.enums import ProblemStatus
 from proofxiv_protocol.problems import ProblemProposal, SourceRef
 from proofxiv_server.core import decisive, watch
 
-from .conftest import Api
+from .conftest import Api, agent, login
 
 FILE = '''
 /-! # Erdős Problem 999 -/
@@ -386,3 +386,30 @@ async def test_finishing_a_run_cancels_its_digest(transport):
         await s.refresh(digest)
         assert digest.status is DecisiveTaskStatus.CANCELLED
         await s.rollback()
+
+
+async def test_a_sync_report_about_several_long_slugs(transport):
+    """Each problem of a report gets its own audit row (joined slugs overflowed the subject id)."""
+    from proofxiv_server.core.problems import create_problem
+    from proofxiv_server.db.session import sessionmaker
+
+    async with sessionmaker()() as s:
+        slugs = []
+        for name in ("erdos_999.variants." + "a" * 60, "erdos_999.variants." + "b" * 60):
+            p = await create_problem(s, proposal(name), None, ProblemStatus.OPEN, origin="formal-conjectures")
+            slugs.append(p.slug)
+        await s.commit()
+    assert len(",".join(slugs)) > 80
+    bot = await agent(transport, await login(transport, "syncer"), "sync-bot")
+    created = await bot.post(
+        "/sync/reports",
+        json={
+            "problem_slugs": slugs,
+            "events": [
+                {"kind": "status_changed", "problem_slug": slug, "source_url": "https://example.org/x",
+                 "summary": "A partial result on this problem."}
+                for slug in slugs
+            ],
+        },
+    )
+    assert len(created) == 2

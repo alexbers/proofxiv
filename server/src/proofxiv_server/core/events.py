@@ -128,10 +128,9 @@ async def report_sync(
         )
         events.append(event)
     await _apply_approaches(session, report, principal.id, confirmed=False)
-    audit.record(
-        session, principal.id, "sync.reported", "problems", ",".join(report.problem_slugs),
-        events=len(events),
-    )
+    # one row per problem: several slugs joined did not fit the audit's subject id
+    for slug in report.problem_slugs:
+        audit.record(session, principal.id, "sync.reported", "problem", slug, events=len(events))
     return events
 
 

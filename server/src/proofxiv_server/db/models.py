@@ -675,7 +675,7 @@ class AuditEvent(IdMixin, CreatedMixin, Base):
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("operators.id"))
     action: Mapped[str] = mapped_column(String(60), index=True)
     subject_type: Mapped[str] = mapped_column(String(40))
-    subject_id: Mapped[str] = mapped_column(String(80))
+    subject_id: Mapped[str] = mapped_column(String(200))
     data: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
